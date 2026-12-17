@@ -34,7 +34,9 @@ If you need multi-track editing, transitions between clips or color grading, use
 - Frame view for frame-exact cut points; horizontal scrollbar when zoomed; zoom in / out / fit.
 - 7 quality presets (original / high / normal / high compression / streaming / mobile / small) or custom ffmpeg parameters.
 - 5 join modes (direct, fade, crossfade, slide, blank); audio handled automatically.
-- Save / load project as readable JSON; bilingual UI (中文 / English); keyboard shortcuts; About dialog.
+- Save / load project as readable JSON: **Save** writes back to the loaded project file, **Save As** picks a new one.
+- Bilingual UI (中文 / English); hover tooltips on every button showing its function and shortcut; About dialog.
+- Window stays within screen width; the marker strip scrolls horizontally with left/right hints instead of stretching the window; the timeline scrollbar shows left/right hints when zoomed.
 
 ## Install
 
@@ -60,7 +62,23 @@ cargo test
 2. Seek with the timeline, frame/time steps or the jump box; click **+ Marker** at each cut point.
 3. Click a colored segment in the band, then **Toggle Delete Selected** to drop it.
 4. **Export**: choose subtitle handling + quality preset, then **Start Export**. Output `<video>_cut.mp4` (and `.srt` if requested).
-5. **Save Project** (`Ctrl+S`) to resume later. `M` marker, `D` delete marker, `←`/`→` frame step, `Ctrl+←`/`Ctrl+→` time step.
+5. **Save** (`Ctrl+S`) to resume later; **Save As** (`Ctrl+Shift+S`) for another file. `M` marker, `N` delete nearest marker, `D` toggle delete on the selected segment.
+
+## Keyboard shortcuts
+
+| Key | Action |
+|---|---|
+| `←` / `→` | Step by the configured frame count |
+| `Ctrl+←` / `Ctrl+→` | Step by the configured seconds |
+| `Home` / `End` | Jump to start / end |
+| `M` / `N` | Add marker / delete nearest marker |
+| `D` | Toggle "deleted" on the selected segment |
+| `+` / `-`, `F`, `V` | Zoom in / out, fit window, frame view |
+| `Ctrl+S` / `Ctrl+Shift+S` | Save project / Save As |
+| `Ctrl+O` / `Ctrl+Shift+O` | Load project / Load Video |
+| `Ctrl+E` / `Ctrl+G` / `Ctrl+Q` | Export / focus jump box / quit |
+
+Letter and arrow shortcuts are ignored while typing in an input field; every button also shows its shortcut in a tooltip.
 
 ## Keywords / topics
 

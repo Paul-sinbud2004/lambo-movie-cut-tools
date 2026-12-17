@@ -27,6 +27,8 @@ window { background: #f6f8fb; color: #1f2937; font-family: Sans, "Noto Sans CJK 
 .status { color: #475569; padding: 2px 10px; }
 dialog, .dialog { background: #f6f8fb; }
 .entry-mono { font-family: monospace; }
+.scroll-hint { color: #2563eb; font-weight: bold; padding: 0 3px; }
+.scroll-hint.dim { color: #c9d2e0; }
 "#;
 
 fn fmt_time(t: f64) -> String {
@@ -84,7 +86,7 @@ fn tf(tpl: &str, args: &[String]) -> String {
 
 /// 应用名、版本、作者与仓库地址（About 与发布文件共用）。
 pub const APP_NAME_EN: &str = "Lambo Movie Cut Tools";
-pub const APP_VERSION: &str = "1.0.0";
+pub const APP_VERSION: &str = "1.0.1";
 pub const APP_EMAIL: &str = "sinbud2004@gmail.com";
 pub const APP_URL: &str = "https://github.com/Paul-sinbud2004/lambo-movie-cut-tools";
 /// 内嵌应用图标，运行时无需额外资源文件（胶片 + 精确剪切线 + 字幕条）。
@@ -144,6 +146,8 @@ struct UiState {
     frame_step: i32,
     time_step: f64,
     frame_view: bool,
+    /// 当前项目文件路径：有值时「保存」直接写回该文件
+    project_path: Option<PathBuf>,
 }
 
 impl Default for UiState {
@@ -160,6 +164,7 @@ impl Default for UiState {
             frame_step: 10,
             time_step: 2.5,
             frame_view: false,
+            project_path: None,
         }
     }
 }
@@ -175,7 +180,12 @@ pub struct App {
     hscroll: gtk4::Scrollbar,
     scroll_adj: gtk4::Adjustment,
     scroll_sync: Cell<bool>,
+    scroll_hint_l: gtk4::Label,
+    scroll_hint_r: gtk4::Label,
     markers_box: gtk4::Box,
+    markers_scroll: gtk4::ScrolledWindow,
+    markers_left: gtk4::Button,
+    markers_right: gtk4::Button,
     video_entry: gtk4::Entry,
     sub_entry: gtk4::Entry,
     jump_entry: gtk4::Entry,
@@ -184,7 +194,8 @@ pub struct App {
     b_load_s: gtk4::Button,
     b_set: gtk4::Button,
     b_out: gtk4::Button,
-    b_save_project: gtk4::Button,
+    b_save: gtk4::Button,
+    b_save_as: gtk4::Button,
     b_load_project: gtk4::Button,
     b_prev_frame: gtk4::Button,
     b_next_frame: gtk4::Button,
@@ -225,6 +236,7 @@ impl App {
         app_rc.weak_self.replace(Some(Rc::downgrade(&app_rc)));
         let a = app_rc.clone();
         app_rc.connect_actions(&a);
+        app_rc.apply_lang();
         let a = app_rc.clone();
         glib::timeout_add_local(std::time::Duration::from_millis(40), move || {
             while let Ok(msg) = receiver.try_recv() {
@@ -260,7 +272,12 @@ impl App {
             hscroll: gtk4::Scrollbar::new(Orientation::Horizontal, None::<&gtk4::Adjustment>),
             scroll_adj: gtk4::Adjustment::new(0.0, 0.0, 1.0, 0.1, 1.0, 1.0),
             scroll_sync: Cell::new(false),
+            scroll_hint_l: gtk4::Label::new(Some("◀")),
+            scroll_hint_r: gtk4::Label::new(Some("▶")),
             markers_box: gtk4::Box::new(Orientation::Horizontal, 4),
+            markers_scroll: gtk4::ScrolledWindow::new(),
+            markers_left: button("◀", "btn-quiet"),
+            markers_right: button("▶", "btn-quiet"),
             video_entry: gtk4::Entry::new(),
             sub_entry: gtk4::Entry::new(),
             jump_entry: gtk4::Entry::new(),
@@ -269,8 +286,9 @@ impl App {
             b_load_s: button(tr("加载字幕", "Load Subs"), "btn-quiet"),
             b_set: button(tr("设置", "Settings"), "btn-quiet"),
             b_out: button(tr("输出", "Export"), "btn-primary"),
-            b_save_project: button(tr("保存项目", "Save Project"), "btn-quiet"),
-            b_load_project: button(tr("加载项目", "Open Project"), "btn-quiet"),
+            b_save: button(tr("保存", "Save"), "btn-quiet"),
+            b_save_as: button(tr("另存", "Save As"), "btn-quiet"),
+            b_load_project: button(tr("加载", "Load"), "btn-quiet"),
             b_prev_frame: button(tr("◀ 帧", "◀ Frame"), "btn-quiet"),
             b_next_frame: button(tr("帧 ▶", "Frame ▶"), "btn-quiet"),
             b_prev_time: button(tr("◀ 时间", "◀ Time"), "btn-quiet"),
@@ -303,7 +321,8 @@ impl App {
 
     fn build_ui(&mut self) {
         self.window.set_title(Some(tr("蓝博视频编辑器", APP_NAME_EN)));
-        self.window.set_default_size(1240, 720);
+        let (sw, sh) = screen_size();
+        self.window.set_default_size(1240.min((sw - 40).max(900)), 720.min((sh - 60).max(560)));
         self.window.add_css_class("main");
 
         let root = gtk4::Box::new(Orientation::Vertical, 0);
@@ -329,7 +348,8 @@ impl App {
         header.append(&self.b_set);
         header.append(&self.b_out);
         header.append(&gtk4::Separator::new(Orientation::Vertical));
-        header.append(&self.b_save_project);
+        header.append(&self.b_save);
+        header.append(&self.b_save_as);
         header.append(&self.b_load_project);
         header.append(&gtk4::Separator::new(Orientation::Vertical));
         header.append(&self.b_lang);
@@ -385,7 +405,15 @@ impl App {
         tl_frame.append(&self.timeline);
         self.hscroll.set_adjustment(Some(&self.scroll_adj));
         self.hscroll.set_hexpand(true);
-        tl_frame.append(&self.hscroll);
+        let scroll_row = gtk4::Box::new(Orientation::Horizontal, 2);
+        self.scroll_hint_l.add_css_class("scroll-hint");
+        self.scroll_hint_r.add_css_class("scroll-hint");
+        self.scroll_hint_l.set_visible(false);
+        self.scroll_hint_r.set_visible(false);
+        scroll_row.append(&self.scroll_hint_l);
+        scroll_row.append(&self.hscroll);
+        scroll_row.append(&self.scroll_hint_r);
+        tl_frame.append(&scroll_row);
         root.append(&tl_frame);
 
         // 标记与段落控制
@@ -405,8 +433,16 @@ impl App {
 
         let r3 = gtk4::Box::new(Orientation::Horizontal, 6);
         self.lab(&r3, "标记:", "Markers:");
-        self.markers_box.set_hexpand(true);
-        r3.append(&self.markers_box);
+        // 标记很多时不再撑宽窗口，改为横向滚动并给出左右可滑动指示
+        self.markers_scroll.set_policy(gtk4::PolicyType::External, gtk4::PolicyType::Never);
+        self.markers_scroll.set_min_content_width(160);
+        self.markers_scroll.set_hexpand(true);
+        self.markers_scroll.set_child(Some(&self.markers_box));
+        self.markers_left.set_visible(false);
+        self.markers_right.set_visible(false);
+        r3.append(&self.markers_left);
+        r3.append(&self.markers_scroll);
+        r3.append(&self.markers_right);
         ctrl.append(&r3);
         root.append(&ctrl);
 
@@ -450,7 +486,8 @@ impl App {
         connect!(self.b_load_s, load_subtitle);
         connect!(self.b_set, open_settings);
         connect!(self.b_out, open_output);
-        connect!(self.b_save_project, save_project);
+        connect!(self.b_save, save_project);
+        connect!(self.b_save_as, save_project_as);
         connect!(self.b_load_project, load_project);
         connect!(self.b_prev_frame, step_frame, -1);
         connect!(self.b_next_frame, step_frame, 1);
@@ -467,6 +504,8 @@ impl App {
         connect!(self.del_block_btn, del_block);
         connect!(self.b_lang, toggle_lang);
         connect!(self.b_about, open_about);
+        connect!(self.markers_left, scroll_markers, -1);
+        connect!(self.markers_right, scroll_markers, 1);
         let a = app.clone();
         self.btn_abort.connect_clicked(move |_| a.abort_output());
         let a = app.clone();
@@ -534,24 +573,55 @@ impl App {
             a.state.borrow_mut().view_start = adj.value();
             a.redraw();
         });
+        // 标记栏溢出状态随内容/尺寸变化更新左右指示
+        let adj = self.markers_scroll.hadjustment();
+        let a = app.clone();
+        adj.connect_value_changed(move |_| a.update_markers_hints());
+        let a = app.clone();
+        adj.connect_notify_local(Some("upper"), move |_, _| a.update_markers_hints());
+        let a = app.clone();
+        adj.connect_notify_local(Some("page-size"), move |_, _| a.update_markers_hints());
         // 窗口尺寸变化会改变可见时间跨度，重新同步滚动条范围
         let a = app.clone();
         self.timeline.connect_resize(move |_, _, _| a.redraw());
 
-        // 键盘快捷键 ←/→ 按帧，Ctrl+←/→ 按秒，M 加标记，D 删标记，Ctrl+S 保存项目
+        // 键盘快捷键：Ctrl 组合符合大众习惯，字母/方向键在输入框聚焦时不抢按键
         let key = gtk4::EventControllerKey::new();
         let a = app.clone();
         key.connect_key_pressed(move |_, k, _, mods| {
+            use gtk4::gdk::Key as K;
             let ctrl = mods.contains(gtk4::gdk::ModifierType::CONTROL_MASK);
-            // 在输入框内打字时不抢按键（Ctrl+S 除外）
-            let typing = a.text_input_focused();
-            let handled = match k {
-                gtk4::gdk::Key::Left if !typing => { if ctrl { a.step_time(-1); } else { a.step_frame(-1); } true }
-                gtk4::gdk::Key::Right if !typing => { if ctrl { a.step_time(1); } else { a.step_frame(1); } true }
-                gtk4::gdk::Key::m | gtk4::gdk::Key::M if !typing => { a.add_cut(); true }
-                gtk4::gdk::Key::d | gtk4::gdk::Key::D if !typing && !ctrl => { a.del_cut(); true }
-                gtk4::gdk::Key::s | gtk4::gdk::Key::S if ctrl => { a.save_project(); true }
-                _ => false,
+            let shift = mods.contains(gtk4::gdk::ModifierType::SHIFT_MASK);
+            let handled = if ctrl {
+                match k {
+                    K::s | K::S if !shift => { a.save_project(); true }
+                    K::s | K::S if shift => { a.save_project_as(); true }
+                    K::o | K::O if !shift => { a.load_project(); true }
+                    K::o | K::O if shift => { a.load_video(); true }
+                    K::e | K::E if !shift => { a.open_output(); true }
+                    K::q | K::Q => { a.window.close(); true }
+                    K::g | K::G => { a.jump_entry.grab_focus(); true }
+                    K::Left => { a.step_time(-1); true }
+                    K::Right => { a.step_time(1); true }
+                    _ => false,
+                }
+            } else if a.text_input_focused() {
+                false
+            } else {
+                match k {
+                    K::Left => { a.step_frame(-1); true }
+                    K::Right => { a.step_frame(1); true }
+                    K::Home => { a.seek(0.0); true }
+                    K::End => { a.seek_end(); true }
+                    K::m | K::M => { a.add_cut(); true }
+                    K::n | K::N => { a.del_cut(); true }
+                    K::d | K::D => { a.del_block(); true }
+                    K::plus | K::equal => { a.zoom(1.3); true }
+                    K::minus => { a.zoom(1.0 / 1.3); true }
+                    K::f | K::F => { a.fit_view(); true }
+                    K::v | K::V => { a.frame_view_at_current(); true }
+                    _ => false,
+                }
             };
             if handled { glib::Propagation::Stop } else { glib::Propagation::Proceed }
         });
@@ -626,36 +696,48 @@ impl App {
         self.redraw();
     }
 
+    /// 常驻按钮的 (中文标签, 英文标签, 中文提示, 英文提示)，用于语言切换与快捷键提示。
+    fn button_specs(&self) -> Vec<(&gtk4::Button, &'static str, &'static str, &'static str, &'static str)> {
+        vec![
+            (&self.b_load_v, "加载视频", "Load Video", "选择并加载视频文件  Ctrl+Shift+O", "Choose and load a video file  Ctrl+Shift+O"),
+            (&self.b_load_s, "加载字幕", "Load Subs", "加载 SRT/VTT 字幕文件（可选）", "Load an SRT/VTT subtitle file (optional)"),
+            (&self.b_set, "设置", "Settings", "设置拼接、转场与字幕样式", "Join mode, transitions and subtitle style"),
+            (&self.b_out, "输出", "Export", "设置输出参数并开始导出  Ctrl+E", "Configure and start export  Ctrl+E"),
+            (&self.b_save, "保存", "Save", "保存项目到当前文件（无文件时选择路径）  Ctrl+S", "Save project to current file (choose a path if none)  Ctrl+S"),
+            (&self.b_save_as, "另存", "Save As", "项目另存为新文件  Ctrl+Shift+S", "Save project as a new file  Ctrl+Shift+S"),
+            (&self.b_load_project, "加载", "Load", "打开已保存的项目文件  Ctrl+O", "Open a saved project file  Ctrl+O"),
+            (&self.b_prev_frame, "◀ 帧", "◀ Frame", "按所设帧数后退  ←", "Step back by frame step  ←"),
+            (&self.b_next_frame, "帧 ▶", "Frame ▶", "按所设帧数前进  →", "Step forward by frame step  →"),
+            (&self.b_prev_time, "◀ 时间", "◀ Time", "按所设秒数后退  Ctrl+←", "Step back by time step  Ctrl+←"),
+            (&self.b_next_time, "时间 ▶", "Time ▶", "按所设秒数前进  Ctrl+→", "Step forward by time step  Ctrl+→"),
+            (&self.b_jump, "跳转", "Go", "跳到输入框中的时间点（Ctrl+G 聚焦输入框）", "Jump to the entered time (Ctrl+G focuses the field)"),
+            (&self.b_add_cut, "＋ 加标记", "+ Marker", "在当前位置加标记  M", "Add a marker at current position  M"),
+            (&self.b_del_cut, "删最近标记", "Delete Nearest", "删除离当前位置最近的标记  N", "Delete the nearest marker  N"),
+            (&self.b_clear_cut, "清空标记", "Clear Markers", "清空所有标记", "Clear all markers"),
+            (&self.del_block_btn, "删除/恢复选中段", "Toggle Delete Selected", "删除/恢复选中的段  D", "Toggle delete on selected segment  D"),
+            (&self.b_zoom_out, "缩小", "Zoom Out", "缩小时间轴  -", "Zoom out timeline  -"),
+            (&self.b_zoom_in, "放大", "Zoom In", "放大时间轴  +", "Zoom in timeline  +"),
+            (&self.b_fit, "适应窗口", "Fit Window", "适应窗口  F", "Fit to window  F"),
+            (&self.b_frame_view, "帧查看", "Frame View", "以指针为中心进入帧查看  V", "Frame view centered on the playhead  V"),
+            (&self.b_lang, "EN", "中", "切换中文 / 英文界面", "Switch between Chinese and English"),
+            (&self.b_about, "关于", "About", "关于本软件", "About this application"),
+            (&self.btn_abort, "强制中止", "Abort", "强制中止输出", "Abort export"),
+            (&self.btn_ok, "确定", "OK", "关闭进度窗口", "Close progress window"),
+        ]
+    }
+
     /// 重新设置所有常驻界面文本。
     fn apply_lang(&self) {
         self.window.set_title(Some(tr("蓝博视频编辑器", APP_NAME_EN)));
         self.progress_dialog.set_title(Some(tr("输出进度", "Export Progress")));
         self.b_lang.set_label(tr("EN", "中"));
         self.b_about.set_label(tr("关于", "About"));
-        let btns: &[(&gtk4::Button, &'static str, &'static str)] = &[
-            (&self.b_load_v, "加载视频", "Load Video"),
-            (&self.b_load_s, "加载字幕", "Load Subs"),
-            (&self.b_set, "设置", "Settings"),
-            (&self.b_out, "输出", "Export"),
-            (&self.b_save_project, "保存项目", "Save Project"),
-            (&self.b_load_project, "加载项目", "Open Project"),
-            (&self.b_prev_frame, "◀ 帧", "◀ Frame"),
-            (&self.b_next_frame, "帧 ▶", "Frame ▶"),
-            (&self.b_prev_time, "◀ 时间", "◀ Time"),
-            (&self.b_next_time, "时间 ▶", "Time ▶"),
-            (&self.b_jump, "跳转", "Go"),
-            (&self.b_add_cut, "＋ 加标记", "+ Marker"),
-            (&self.b_del_cut, "删最近标记", "Delete Nearest"),
-            (&self.b_clear_cut, "清空标记", "Clear Markers"),
-            (&self.del_block_btn, "删除/恢复选中段", "Toggle Delete Selected"),
-            (&self.b_zoom_out, "缩小", "Zoom Out"),
-            (&self.b_zoom_in, "放大", "Zoom In"),
-            (&self.b_fit, "适应窗口", "Fit Window"),
-            (&self.b_frame_view, "帧查看", "Frame View"),
-            (&self.btn_abort, "强制中止", "Abort"),
-            (&self.btn_ok, "确定", "OK"),
-        ];
-        for (b, zh, en) in btns { b.set_label(tr(zh, en)); }
+        for (b, zh, en, zh_tip, en_tip) in self.button_specs() {
+            b.set_label(tr(zh, en));
+            b.set_tooltip_text(Some(tr(zh_tip, en_tip)));
+        }
+        self.markers_left.set_tooltip_text(Some(tr("向左查看更早的标记", "Scroll markers left")));
+        self.markers_right.set_tooltip_text(Some(tr("向右查看更晚的标记", "Scroll markers right")));
         for (l, zh, en) in self.labels.borrow().iter() { l.set_label(tr(zh, en)); }
         self.video_entry.set_placeholder_text(Some(tr("视频文件路径", "Video file path")));
         self.sub_entry.set_placeholder_text(Some(tr("SRT / VTT（可选）", "SRT / VTT (optional)")));
@@ -713,8 +795,71 @@ impl App {
         }).unwrap_or(false)
     }
 
+    /// 标记栏左右指示按钮：按可见宽度滚动。
+    fn scroll_markers(&self, dir: i32) {
+        let adj = self.markers_scroll.hadjustment();
+        let step = (adj.page_size() * 0.8).max(80.0);
+        let max = (adj.upper() - adj.page_size()).max(adj.lower());
+        adj.set_value(clamp(adj.value() + dir as f64 * step, adj.lower(), max));
+    }
+
+    /// 标记栏溢出时显示左右指示，并按当前位置置灰不可滑动的一侧。
+    fn update_markers_hints(&self) {
+        let a = self.markers_scroll.hadjustment();
+        let (overflow, can_l, can_r) = marker_hint_states(a.lower(), a.upper(), a.page_size(), a.value());
+        self.markers_left.set_visible(overflow);
+        self.markers_right.set_visible(overflow);
+        self.markers_left.set_sensitive(can_l);
+        self.markers_right.set_sensitive(can_r);
+    }
+
+    fn seek_end(&self) {
+        let d = self.state.borrow().editor.video.as_ref().map(|v| v.duration).unwrap_or(0.0);
+        self.seek(d);
+    }
+
     // ---------- 项目保存与加载 ----------
+    /// 「保存」：已有项目文件则直接写回，否则走另存流程。
     fn save_project(&self) {
+        let existing = self.state.borrow().project_path.clone();
+        match existing {
+            Some(p) => self.write_project_file(&p),
+            None => self.save_project_as(),
+        }
+    }
+
+    /// 「另存」：总是弹出文件选择器，成功后记为当前项目文件。
+    fn save_project_as(&self) {
+        if self.state.borrow().editor.video.is_none() {
+            self.set_status(tr("请先加载视频，再保存项目", "Load a video before saving a project"));
+            return;
+        }
+        let default_name = {
+            let st = self.state.borrow();
+            st.editor.video.as_ref().and_then(|v| v.path.file_stem())
+                .map(|s| format!("{}.mcb.json", s.to_string_lossy()))
+                .unwrap_or_else(|| "project.mcb.json".into())
+        };
+        let d = gtk4::FileChooserDialog::new(
+            Some(tr("另存项目", "Save Project As")), Some(&self.window), gtk4::FileChooserAction::Save,
+            &[(tr("取消", "Cancel"), gtk4::ResponseType::Cancel), (tr("保存", "Save"), gtk4::ResponseType::Accept)],
+        );
+        d.set_current_name(&default_name);
+        let a = self.rc();
+        d.connect_response(move |dlg, resp| {
+            if resp == gtk4::ResponseType::Accept {
+                if let Some(path) = dlg.file().and_then(|f| f.path()) {
+                    a.write_project_file(&path);
+                    a.state.borrow_mut().project_path = Some(path);
+                }
+            }
+            dlg.close();
+        });
+        d.present();
+    }
+
+    /// 把当前编辑状态写入指定项目文件。
+    fn write_project_file(&self, path: &std::path::Path) {
         let (video_path, sub_path) = {
             let st = self.state.borrow();
             let vp = st.editor.video.as_ref().map(|v| v.path.clone());
@@ -728,41 +873,25 @@ impl App {
             self.set_status(tr("请先加载视频，再保存项目", "Load a video before saving a project"));
             return;
         }
-        let d = gtk4::FileChooserDialog::new(
-            Some(tr("保存项目", "Save Project")), Some(&self.window), gtk4::FileChooserAction::Save,
-            &[(tr("取消", "Cancel"), gtk4::ResponseType::Cancel), (tr("保存", "Save"), gtk4::ResponseType::Accept)],
-        );
-        let default_name = video_path.as_ref().and_then(|p| p.file_stem())
-            .map(|s| format!("{}.mcb.json", s.to_string_lossy()))
-            .unwrap_or_else(|| "project.mcb.json".into());
-        d.set_current_name(&default_name);
-        let a = self.rc();
-        d.connect_response(move |dlg, resp| {
-            if resp == gtk4::ResponseType::Accept {
-                if let Some(path) = dlg.file().and_then(|f| f.path()) {
-                    let st = a.state.borrow();
-                    let p = crate::project::Project {
-                        version: crate::project::VERSION,
-                        video_path: video_path.clone(),
-                        subtitle_path: sub_path.clone(),
-                        cuts: st.editor.internal_cuts(),
-                        removed_ranges: st.editor.removed_ranges(),
-                        current: st.current,
-                        frame_step: st.frame_step,
-                        time_step: st.time_step,
-                        settings: st.settings.clone(),
-                        options: Some(st.options.clone()),
-                    };
-                    drop(st);
-                    match p.save(&path) {
-                        Ok(_) => a.set_status(&tf(tr("项目已保存: {}", "Project saved: {}"), &[path.display().to_string()])),
-                        Err(e) => a.set_status(&tf(tr("保存项目失败: {}", "Failed to save project: {}"), &[e])),
-                    }
-                }
+        let p = {
+            let st = self.state.borrow();
+            crate::project::Project {
+                version: crate::project::VERSION,
+                video_path,
+                subtitle_path: sub_path,
+                cuts: st.editor.internal_cuts(),
+                removed_ranges: st.editor.removed_ranges(),
+                current: st.current,
+                frame_step: st.frame_step,
+                time_step: st.time_step,
+                settings: st.settings.clone(),
+                options: Some(st.options.clone()),
             }
-            dlg.close();
-        });
-        d.present();
+        };
+        match p.save(path) {
+            Ok(_) => self.set_status(&tf(tr("已保存项目: {}", "Project saved: {}"), &[path.display().to_string()])),
+            Err(e) => self.set_status(&tf(tr("保存项目失败: {}", "Failed to save project: {}"), &[e])),
+        }
     }
 
     fn load_project(&self) {
@@ -832,6 +961,7 @@ impl App {
             self.sub_entry.set_text("");
         }
         self.refresh_preview();
+        self.state.borrow_mut().project_path = Some(path.to_path_buf());
         self.set_status(&tf(tr("已加载项目 {}：标记 {} 个，删除段 {} 个",
             "Project {} loaded: {} markers, {} deleted segments"),
             &[path.file_name().unwrap_or_default().to_string_lossy().to_string(),
@@ -867,6 +997,7 @@ impl App {
                     st.view_start = 0.0;
                     st.px_per_sec = 0.0;
                     st.frame_view = false;
+                    st.project_path = None;
                 }
                 self.fit_view();
                 self.rebuild_markers_bar();
@@ -1069,6 +1200,7 @@ impl App {
             });
             self.markers_box.append(&btn);
         }
+        self.update_markers_hints();
     }
 
     // ---------- 视图缩放 ----------
@@ -1186,6 +1318,10 @@ impl App {
         self.scroll_adj.set_value(value);
         self.scroll_sync.set(false);
         self.hscroll.set_sensitive(need);
+        self.scroll_hint_l.set_visible(need);
+        self.scroll_hint_r.set_visible(need);
+        set_hint(&self.scroll_hint_l, !need || value <= 0.001);
+        set_hint(&self.scroll_hint_r, !need || value >= upper - page_size - 0.001);
     }
 
     // ---------- 预览 ----------
@@ -1464,6 +1600,28 @@ impl App {
     }
 }
 
+/// 屏幕几何尺寸，用于把窗口默认大小收敛在屏幕内。
+fn screen_size() -> (i32, i32) {
+    let display = match gtk4::gdk::Display::default() { Some(d) => d, None => return (1366, 768) };
+    let monitor = display.monitors().item(0).and_then(|o| o.downcast::<gtk4::gdk::Monitor>().ok());
+    match monitor {
+        Some(m) => { let g = m.geometry(); (g.width().max(800), g.height().max(600)) }
+        None => (1366, 768),
+    }
+}
+
+/// 标记栏指示状态：(是否溢出, 可向左滑, 可向右滑)。纯函数便于单测。
+fn marker_hint_states(lower: f64, upper: f64, page_size: f64, value: f64) -> (bool, bool, bool) {
+    let max = (upper - page_size).max(lower);
+    let overflow = upper - page_size > 1.0;
+    (overflow, overflow && value > lower + 1.0, overflow && value < max - 1.0)
+}
+
+/// 切换可滑动指示的可用/置灰状态。
+fn set_hint(label: &gtk4::Label, dim: bool) {
+    if dim { label.add_css_class("dim"); } else { label.remove_css_class("dim"); }
+}
+
 fn frame_delta(dir: i32, step: i32, fps: f64) -> f64 {
     let n = if step <= 0 { 1 } else { step };
     dir as f64 * n as f64 / fps.max(1.0)
@@ -1560,6 +1718,18 @@ mod step_tests {
         assert!((p - max).abs() < 1e-9 && f, "帧查看下继续放大不变化");
         let (p, f) = zoom_target(max, 1.0 / 1.3, max, true);
         assert!((p - max / 1.3).abs() < 1e-9 && !f, "缩小退出帧查看");
+    }
+
+    #[test]
+    fn marker_hints_follow_overflow_and_position() {
+        // 未溢出：不显示左右指示
+        assert_eq!(marker_hint_states(0.0, 300.0, 300.0, 0.0), (false, false, false));
+        // 溢出且位于最左：只能向右
+        assert_eq!(marker_hint_states(0.0, 900.0, 300.0, 0.0), (true, false, true));
+        // 溢出且位于中间：两侧都可滑
+        assert_eq!(marker_hint_states(0.0, 900.0, 300.0, 300.0), (true, true, true));
+        // 溢出且位于最右：只能向左
+        assert_eq!(marker_hint_states(0.0, 900.0, 300.0, 600.0), (true, true, false));
     }
 
     #[test]

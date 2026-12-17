@@ -1,6 +1,6 @@
 [package]
 name = "movie_cut"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Minimal GTK4 video cutter: remove segments frame-accurately, burn in or rewrite SRT/VTT subtitles"
 authors = ["sinbud2004 <sinbud2004@gmail.com>"]
