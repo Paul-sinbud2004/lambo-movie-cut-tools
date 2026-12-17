@@ -9,7 +9,7 @@ license=('MIT')
 depends=('gtk4' 'ffmpeg')
 makedepends=('rust' 'cargo' 'pkgconf')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/Paul-sinbud2004/lambo-movie-cut-tools/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('62b86e8b9ddd82a13bdb694c091ceeaacbf9c1f3fdb7121ce4b56e84d10a6c1b')
 
 prepare() {
     cd "$pkgname-$pkgver"
