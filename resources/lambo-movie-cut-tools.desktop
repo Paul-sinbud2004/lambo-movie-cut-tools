@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Lambo Movie Cut Tools
+Name[zh_CN]=蓝博视频编辑器
+GenericName=Video Cutter
+Comment=Cut one video and add subtitles, quickly and frame-accurately
+Comment[zh_CN]=快速剪一段视频并加入字幕，精确到帧
+Exec=lambo-movie-cut-tools
+Icon=lambo-movie-cut-tools
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+StartupWMClass=cn.lanbo.moviecut
+Keywords=video;cut;trim;subtitle;srt;vtt;ffmpeg;frame;editor;

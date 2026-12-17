@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <rect x="4" y="4" width="120" height="120" rx="24" fill="#2563eb"/>
+  <!-- 胶片 -->
+  <rect x="16" y="28" width="96" height="66" rx="7" fill="#ffffff"/>
+  <g fill="#93c5fd">
+    <rect x="22" y="34" width="9" height="8" rx="2"/>
+    <rect x="40" y="34" width="9" height="8" rx="2"/>
+    <rect x="58" y="34" width="9" height="8" rx="2"/>
+    <rect x="76" y="34" width="9" height="8" rx="2"/>
+    <rect x="94" y="34" width="9" height="8" rx="2"/>
+    <rect x="22" y="80" width="9" height="8" rx="2"/>
+    <rect x="40" y="80" width="9" height="8" rx="2"/>
+    <rect x="58" y="80" width="9" height="8" rx="2"/>
+    <rect x="76" y="80" width="9" height="8" rx="2"/>
+    <rect x="94" y="80" width="9" height="8" rx="2"/>
+  </g>
+  <!-- 画面与字幕 -->
+  <rect x="20" y="46" width="88" height="30" rx="3" fill="#dbeafe"/>
+  <rect x="34" y="62" width="60" height="6" rx="3" fill="#1d4ed8"/>
+  <rect x="45" y="71" width="38" height="4" rx="2" fill="#60a5fa"/>
+  <!-- 精确剪切线 -->
+  <path d="M64 18 v92" stroke="#dc2626" stroke-width="4" stroke-linecap="round" stroke-dasharray="8 6"/>
+  <path d="M64 18 l-7 -9 h14 z" fill="#dc2626"/>
+  <path d="M64 110 l-7 9 h14 z" fill="#dc2626"/>
+</svg>
