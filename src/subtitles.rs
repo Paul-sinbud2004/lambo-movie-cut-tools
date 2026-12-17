@@ -121,6 +121,23 @@ pub fn remap_for_output(entries: &[SubEntry], kept: &[Block]) -> Vec<SubEntry> {
     out
 }
 
+/// 限制字幕最多显示的行数：超出时只保留前 max 行，并在末行末尾补 "..."。
+pub fn limit_lines(text: &str, max: i32) -> String {
+    if max <= 0 { return text.to_string(); }
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() <= max as usize { return text.to_string(); }
+    let mut out = lines[..max as usize].join("\n");
+    out.push_str("...");
+    out
+}
+
+/// 就地应用行数限制到一组字幕条目。
+pub fn apply_line_limit(entries: &mut [SubEntry], max: i32) {
+    for e in entries.iter_mut() {
+        e.text = limit_lines(&e.text, max);
+    }
+}
+
 pub fn format_timestamp(t: f64) -> String {
     let ms = (t.max(0.0) * 1000.0).round() as i64;
     format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, (ms / 60_000) % 60, (ms / 1000) % 60, ms % 1000)
@@ -164,5 +181,16 @@ mod tests {
     #[test]
     fn srt_timestamp() {
         assert_eq!(format_timestamp(3661.005), "01:01:01,005");
+    }
+
+    #[test]
+    fn line_limit_truncates_with_ellipsis() {
+        assert_eq!(limit_lines("甲\n乙", 2), "甲\n乙");
+        assert_eq!(limit_lines("甲\n乙\n丙", 2), "甲\n乙...");
+        assert_eq!(limit_lines("甲\n乙\n丙", 1), "甲...");
+        assert_eq!(limit_lines("甲\n乙\n丙", 0), "甲\n乙\n丙");
+        let mut es = vec![SubEntry { start: 0.0, end: 1.0, text: "甲\n乙\n丙".into() }];
+        apply_line_limit(&mut es, 2);
+        assert_eq!(es[0].text, "甲\n乙...");
     }
 }

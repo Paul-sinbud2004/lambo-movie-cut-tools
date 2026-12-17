@@ -37,7 +37,9 @@ impl ConcatMode {
 }
 
 /// 字幕样式：预览与输出共用同一套参数。
+/// `#[serde(default)]` 让旧项目文件中缺失的新字段自动取默认值。
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SubtitleStyle {
     pub font: String,
     pub size: i32,
@@ -47,6 +49,8 @@ pub struct SubtitleStyle {
     pub margin_v: i32,
     /// 主颜色，ASS 格式 &HAABBGGRR
     pub color: String,
+    /// 最多显示的行数；超出部分不显示，并在末行加 "..."
+    pub max_lines: i32,
 }
 
 impl Default for SubtitleStyle {
@@ -57,6 +61,7 @@ impl Default for SubtitleStyle {
             alignment: 2,
             margin_v: 24,
             color: "&H00FFFFFF".into(),
+            max_lines: 2,
         }
     }
 }
@@ -72,11 +77,18 @@ impl SubtitleStyle {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub concat_mode: ConcatMode,
     pub transition_sec: f64,
     pub blank_sec: f64,
+    /// 空白拼接时插入画面颜色，#RRGGBB（仅「加入空白」拼接方式生效）
+    pub blank_color: String,
     pub subtitle: SubtitleStyle,
+    /// 界面字体族（系统已有字体）
+    pub ui_font: String,
+    /// 界面字体大小（px）
+    pub ui_font_size: i32,
     pub audio_bitrate: String,
 }
 
@@ -86,7 +98,10 @@ impl Default for Settings {
             concat_mode: ConcatMode::Direct,
             transition_sec: 0.5,
             blank_sec: 0.5,
+            blank_color: "#000000".into(),
             subtitle: SubtitleStyle::default(),
+            ui_font: "Sans".into(),
+            ui_font_size: 13,
             audio_bitrate: "160k".into(),
         }
     }
@@ -403,6 +418,23 @@ mod tests {
         let b = &e.blocks()[1];
         assert!((b.start - 10.0 * f).abs() < 1e-9);
         assert!((b.end - 11.0 * f).abs() < 1e-9);
+    }
+
+    #[test]
+    fn settings_defaults_and_old_project_compat() {
+        let s = Settings::default();
+        assert_eq!(s.subtitle.max_lines, 2, "字幕行数默认 2");
+        assert_eq!(s.blank_color, "#000000");
+        assert_eq!(s.ui_font_size, 13);
+        // 旧项目 JSON 缺少新增字段时，逐字段取默认值
+        let old = r#"{"concat_mode":"Direct","transition_sec":0.5,"blank_sec":0.5,
+            "subtitle":{"font":"Sans","size":26,"alignment":2,"margin_v":24,"color":"&H00FFFFFF"},
+            "audio_bitrate":"160k"}"#;
+        let s: Settings = serde_json::from_str(old).expect("旧项目设置应可解析");
+        assert_eq!(s.subtitle.max_lines, 2);
+        assert_eq!(s.blank_color, "#000000");
+        assert_eq!(s.ui_font, "Sans");
+        assert_eq!(s.ui_font_size, 13);
     }
 
     #[test]

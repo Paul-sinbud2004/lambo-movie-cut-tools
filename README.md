@@ -37,6 +37,9 @@ If you need multi-track editing, transitions between clips or color grading, use
 - Save / load project as readable JSON: **Save** writes back to the loaded project file, **Save As** picks a new one.
 - Bilingual UI (中文 / English); hover tooltips on every button showing its function and shortcut; About dialog.
 - Window stays within screen width; the marker strip scrolls horizontally with left/right hints instead of stretching the window; the timeline scrollbar shows left/right hints when zoomed.
+- Marker strip shows only numbers (`Start 1 2 3 … End`): hover for the timestamp, click to seek the playhead to that marker. The **Playhead** button (`I`) scrolls a zoomed timeline back to the playhead.
+- Settings: subtitle color, UI font and UI font size (system font dropdowns), blank-join color (applies to the *Insert blank* join mode), max subtitle lines (default 2, extra lines folded with `...`), plus subtitle font picked from installed fonts.
+- The same embedded icon is used for the window corner, taskbar and desktop launcher (AUR installs SVG/PNG icons and the `.desktop` file).
 
 ## Install
 
@@ -46,7 +49,7 @@ Arch Linux (AUR):
 yay -S lambo-movie-cut-tools
 ```
 
-Runtime requirements: GTK 4.8+, `ffmpeg`/`ffprobe` with libass and libx264 support.
+Runtime requirements: GTK 4.10+, `ffmpeg`/`ffprobe` with libass and libx264 support.
 
 ## Build
 
@@ -74,6 +77,7 @@ cargo test
 | `M` / `N` | Add marker / delete nearest marker |
 | `D` | Toggle "deleted" on the selected segment |
 | `+` / `-`, `F`, `V` | Zoom in / out, fit window, frame view |
+| `I` | Scroll the timeline view back to the playhead |
 | `Ctrl+S` / `Ctrl+Shift+S` | Save project / Save As |
 | `Ctrl+O` / `Ctrl+Shift+O` | Load project / Load Video |
 | `Ctrl+E` / `Ctrl+G` / `Ctrl+Q` | Export / focus jump box / quit |

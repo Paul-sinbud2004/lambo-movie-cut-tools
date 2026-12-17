@@ -29,6 +29,7 @@ dialog, .dialog { background: #f6f8fb; }
 .entry-mono { font-family: monospace; }
 .scroll-hint { color: #2563eb; font-weight: bold; padding: 0 3px; }
 .scroll-hint.dim { color: #c9d2e0; }
+.marker-btn { background: #e5e7eb; color: #1f2937; padding: 4px 10px; min-width: 30px; }
 "#;
 
 fn fmt_time(t: f64) -> String {
@@ -86,15 +87,90 @@ fn tf(tpl: &str, args: &[String]) -> String {
 
 /// 应用名、版本、作者与仓库地址（About 与发布文件共用）。
 pub const APP_NAME_EN: &str = "Lambo Movie Cut Tools";
-pub const APP_VERSION: &str = "1.0.1";
+pub const APP_VERSION: &str = "1.0.2";
 pub const APP_EMAIL: &str = "sinbud2004@gmail.com";
 pub const APP_URL: &str = "https://github.com/Paul-sinbud2004/lambo-movie-cut-tools";
-/// 内嵌应用图标，运行时无需额外资源文件（胶片 + 精确剪切线 + 字幕条）。
-fn app_icon() -> Option<gtk4::Image> {
+/// 内嵌应用图标纹理，运行时无需额外资源文件（胶片 + 精确剪切线 + 字幕条）。
+fn app_icon_texture() -> Option<gtk4::gdk::Texture> {
     let bytes = gtk4::glib::Bytes::from_static(
         include_bytes!("../resources/lambo-movie-cut-tools.png"));
-    let tex = gtk4::gdk::Texture::from_bytes(&bytes).ok()?;
-    Some(gtk4::Image::from_paintable(Some(&tex)))
+    gtk4::gdk::Texture::from_bytes(&bytes).ok()
+}
+
+fn app_icon() -> Option<gtk4::Image> {
+    app_icon_texture().map(|tex| gtk4::Image::from_paintable(Some(&tex)))
+}
+
+// ---------- 颜色转换：ASS / 十六进制 / GDK RGBA ----------
+fn ass_to_rgba(s: &str) -> gtk4::gdk::RGBA {
+    let h = s.trim().trim_start_matches("&H").trim_start_matches("&h");
+    let v = if h.len() == 8 && h.chars().all(|c| c.is_ascii_hexdigit()) {
+        u32::from_str_radix(h, 16).unwrap_or(0x00FF_FFFF)
+    } else {
+        0x00FF_FFFF
+    };
+    gtk4::gdk::RGBA::new(
+        (v & 0xFF) as f32 / 255.0,
+        ((v >> 8) & 0xFF) as f32 / 255.0,
+        ((v >> 16) & 0xFF) as f32 / 255.0,
+        1.0,
+    )
+}
+
+fn rgba_to_ass(c: &gtk4::gdk::RGBA) -> String {
+    let (r, g, b) = rgb_u8(c);
+    format!("&H00{:02X}{:02X}{:02X}", b, g, r)
+}
+
+fn hex_to_rgba(s: &str) -> gtk4::gdk::RGBA {
+    let digits = s.trim().trim_start_matches('#');
+    let v = if digits.len() == 6 && digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        u32::from_str_radix(digits, 16).unwrap_or(0)
+    } else {
+        0
+    };
+    gtk4::gdk::RGBA::new(
+        ((v >> 16) & 0xFF) as f32 / 255.0,
+        ((v >> 8) & 0xFF) as f32 / 255.0,
+        (v & 0xFF) as f32 / 255.0,
+        1.0,
+    )
+}
+
+fn rgba_to_hex(c: &gtk4::gdk::RGBA) -> String {
+    let (r, g, b) = rgb_u8(c);
+    format!("#{:02X}{:02X}{:02X}", r, g, b)
+}
+
+fn rgb_u8(c: &gtk4::gdk::RGBA) -> (u32, u32, u32) {
+    ((c.red() * 255.0).round() as u32, (c.green() * 255.0).round() as u32, (c.blue() * 255.0).round() as u32)
+}
+
+/// 系统已安装的字体族（去重排序），用于界面/字幕字体下拉。
+/// 必须用 GTK 控件关联的 PangoContext，独立 new() 的 context 没有 font map。
+fn system_fonts(ctx: &gtk4::pango::Context) -> Vec<String> {
+    let mut v: Vec<String> = ctx
+        .list_families().iter().map(|f| f.name().to_string()).collect();
+    v.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    v.dedup();
+    v
+}
+
+/// 把当前字体名选进下拉；不在系统列表中的字体插到首位以便原样保留。
+/// 返回下拉与它实际使用的名称表，便于保存时按索引取回字体名。
+fn font_dropdown(fonts: &[String], current: &str) -> (gtk4::DropDown, Vec<String>) {
+    let mut names: Vec<String> = fonts.to_vec();
+    if !names.iter().any(|n| n == current) {
+        names.insert(0, current.to_string());
+    }
+    let dd = gtk4::DropDown::from_strings(&names.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+    dd.set_selected(names.iter().position(|n| n == current).unwrap_or(0) as u32);
+    dd.set_enable_search(true);
+    (dd, names)
+}
+
+fn dropdown_text(dd: &gtk4::DropDown, names: &[String], fallback: &str) -> String {
+    names.get(dd.selected() as usize).cloned().unwrap_or_else(|| fallback.to_string())
 }
 
 #[derive(Clone, Debug)]
@@ -204,6 +280,7 @@ pub struct App {
     frame_spin: gtk4::SpinButton,
     time_spin: gtk4::SpinButton,
     b_jump: gtk4::Button,
+    b_pointer: gtk4::Button,
     b_add_cut: gtk4::Button,
     b_del_cut: gtk4::Button,
     b_clear_cut: gtk4::Button,
@@ -222,6 +299,10 @@ pub struct App {
     btn_ok: gtk4::Button,
     controller: RefCell<Option<output::OutputController>>,
     weak_self: RefCell<Option<std::rc::Weak<App>>>,
+    /// 动态界面字体 CSS（后注册，覆盖基础 CSS 的字体设置）
+    ui_css: gtk4::CssProvider,
+    /// 内嵌图标纹理，窗口左上角/任务栏图标共用
+    icon_texture: Option<gtk4::gdk::Texture>,
 }
 
 impl App {
@@ -257,6 +338,13 @@ impl App {
             gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
         let (sender, receiver) = mpsc::channel::<Msg>();
+        let ui_css = gtk4::CssProvider::new();
+        // 动态字体 provider 优先级高于基础 CSS，修改内容即可实时刷新界面字体
+        gtk4::style_context_add_provider_for_display(
+            &gtk4::gdk::Display::default().expect("display"),
+            &ui_css,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+        );
 
         let mut app = App {
             state: RefCell::new(UiState::default()),
@@ -296,6 +384,7 @@ impl App {
             frame_spin: spin(1.0, 120.0, 1.0, 10.0, 0),
             time_spin: spin(0.05, 30.0, 0.05, 2.5, 2),
             b_jump: button(tr("跳转", "Go"), "btn-quiet"),
+            b_pointer: button(tr("指针", "Playhead"), "btn-quiet"),
             b_add_cut: button(tr("＋ 加标记", "+ Marker"), "btn-primary"),
             b_del_cut: button(tr("删最近标记", "Delete Nearest"), "btn-quiet"),
             b_clear_cut: button(tr("清空标记", "Clear Markers"), "btn-quiet"),
@@ -313,9 +402,12 @@ impl App {
             btn_ok: button(tr("确定", "OK"), "btn-primary"),
             controller: RefCell::new(None),
             weak_self: RefCell::new(None),
+            ui_css,
+            icon_texture: app_icon_texture(),
         };
         app.window.set_application(Some(application));
         app.build_ui();
+        app.apply_ui_font();
         (app, receiver)
     }
 
@@ -324,6 +416,17 @@ impl App {
         let (sw, sh) = screen_size();
         self.window.set_default_size(1240.min((sw - 40).max(900)), 720.min((sh - 60).max(560)));
         self.window.add_css_class("main");
+        // 窗口管理器 / 任务栏 / 标题栏左上角统一使用内嵌图标
+        if let Some(tex) = self.icon_texture.clone() {
+            let w = self.window.clone();
+            self.window.connect_realize(move |_| {
+                if let Some(surface) = w.surface() {
+                    if let Ok(top) = surface.downcast::<gtk4::gdk::Toplevel>() {
+                        gtk4::gdk::prelude::ToplevelExt::set_icon_list(&top, &[tex.clone()]);
+                    }
+                }
+            });
+        }
 
         let root = gtk4::Box::new(Orientation::Vertical, 0);
         self.window.set_child(Some(&root));
@@ -397,6 +500,7 @@ impl App {
         r_nav.append(&self.frame_spin);
         self.lab(&r_nav, "时间步长:", "Time step (s):");
         r_nav.append(&self.time_spin);
+        r_nav.append(&self.b_pointer);
         tl_frame.append(&r_nav);
 
         self.timeline.set_content_height(96);
@@ -494,6 +598,7 @@ impl App {
         connect!(self.b_prev_time, step_time, -1);
         connect!(self.b_next_time, step_time, 1);
         connect!(self.b_jump, jump);
+        connect!(self.b_pointer, center_on_pointer);
         connect!(self.b_add_cut, add_cut);
         connect!(self.b_del_cut, del_cut);
         connect!(self.b_clear_cut, clear_cuts);
@@ -620,6 +725,7 @@ impl App {
                     K::minus => { a.zoom(1.0 / 1.3); true }
                     K::f | K::F => { a.fit_view(); true }
                     K::v | K::V => { a.frame_view_at_current(); true }
+                    K::i | K::I => { a.center_on_pointer(); true }
                     _ => false,
                 }
             };
@@ -711,6 +817,7 @@ impl App {
             (&self.b_prev_time, "◀ 时间", "◀ Time", "按所设秒数后退  Ctrl+←", "Step back by time step  Ctrl+←"),
             (&self.b_next_time, "时间 ▶", "Time ▶", "按所设秒数前进  Ctrl+→", "Step forward by time step  Ctrl+→"),
             (&self.b_jump, "跳转", "Go", "跳到输入框中的时间点（Ctrl+G 聚焦输入框）", "Jump to the entered time (Ctrl+G focuses the field)"),
+            (&self.b_pointer, "指针", "Playhead", "把时间轴视图移回指针所在位置  I", "Scroll the timeline back to the playhead  I"),
             (&self.b_add_cut, "＋ 加标记", "+ Marker", "在当前位置加标记  M", "Add a marker at current position  M"),
             (&self.b_del_cut, "删最近标记", "Delete Nearest", "删除离当前位置最近的标记  N", "Delete the nearest marker  N"),
             (&self.b_clear_cut, "清空标记", "Clear Markers", "清空所有标记", "Clear all markers"),
@@ -746,6 +853,18 @@ impl App {
         if cur == "请先加载视频" || cur == "Load a video to start" {
             self.status.set_label(tr("请先加载视频", "Load a video to start"));
         }
+    }
+
+    /// 应用当前界面字体与字号：重新加载动态 CSS provider 即可刷新全部窗口。
+    fn apply_ui_font(&self) {
+        let (font, size) = {
+            let st = self.state.borrow();
+            (st.settings.ui_font.clone(), st.settings.ui_font_size.clamp(8, 32))
+        };
+        let font = font.replace('"', "").replace('\\', "");
+        self.ui_css.load_from_data(&format!(
+            "window {{ font-family: \"{}\", Sans, \"Noto Sans CJK SC\"; font-size: {}px; }}",
+            font, size));
     }
 
     /// 关于：软件名、版本、作者邮箱、仓库地址、创作目的。
@@ -816,6 +935,20 @@ impl App {
     fn seek_end(&self) {
         let d = self.state.borrow().editor.video.as_ref().map(|v| v.duration).unwrap_or(0.0);
         self.seek(d);
+    }
+
+    /// 「指针」按钮：拖动时间轴太远后，把视图平移回当前指针（不改变指针位置）。
+    fn center_on_pointer(&self) {
+        let (cur, d, span) = {
+            let st = self.state.borrow();
+            let d = st.editor.video.as_ref().map(|v| v.duration).unwrap_or(0.0);
+            let w = self.timeline.width().max(1) as f64;
+            let pps = if st.px_per_sec > 0.0 { st.px_per_sec } else if d > 0.0 { w / d } else { 1.0 };
+            (st.current, d, w / pps)
+        };
+        self.state.borrow_mut().view_start = centered_view_start(cur, span, d);
+        self.redraw();
+        self.set_status(&tf(tr("视图已回到指针 {}", "View back to playhead {}"), &[fmt_time(cur)]));
     }
 
     // ---------- 项目保存与加载 ----------
@@ -946,6 +1079,7 @@ impl App {
         self.video_entry.set_text(&vp.to_string_lossy());
         self.frame_spin.set_value(p.frame_step as f64);
         self.time_spin.set_value(p.time_step);
+        self.apply_ui_font();
         self.fit_view();
         self.rebuild_markers_bar();
         self.redraw();
@@ -1175,29 +1309,31 @@ impl App {
         }
     }
 
+    /// 标记栏：首尾显示「起/终」，内部标记只显示序号；悬停看时间点，单击跳到该标记。
     fn rebuild_markers_bar(&self) {
         while let Some(c) = self.markers_box.first_child() {
             self.markers_box.remove(&c);
         }
-        let cuts = self.state.borrow().editor.cuts.clone();
-        let dur = self.state.borrow().editor.video.as_ref().map(|v| v.duration).unwrap_or(0.0);
-        for ct in &cuts {
-            let is_edge = *ct <= 1e-6 || (*ct - dur).abs() <= 1e-6;
-            let label = if is_edge {
-                format!("{}{}", tr(if is_edge && *ct <= 1e-6 { "起点 " } else { "终点 " },
-                                  if is_edge && *ct <= 1e-6 { "Start " } else { "End " }), fmt_short(*ct))
+        let (cuts, dur) = {
+            let st = self.state.borrow();
+            (st.editor.cuts.clone(), st.editor.video.as_ref().map(|v| v.duration).unwrap_or(0.0))
+        };
+        let labels = marker_labels(&cuts, dur);
+        for (ct, label) in cuts.iter().zip(labels.iter()) {
+            let tip = if label == tr("起", "Start") {
+                tf(tr("起点 {}（单击跳到此处）", "Start {} (click to seek)"), &[fmt_time(*ct)])
+            } else if label == tr("终", "End") {
+                tf(tr("终点 {}（单击跳到此处）", "End {} (click to seek)"), &[fmt_time(*ct)])
             } else {
-                format!("{} ✕", fmt_short(*ct))
+                tf(tr("标记 {}：{}（单击跳到此处）", "Marker {}: {} (click to seek)"),
+                    &[label.clone(), fmt_time(*ct)])
             };
-            let btn = gtk4::Button::with_label(&label);
-            btn.add_css_class("btn-quiet");
+            let btn = gtk4::Button::with_label(label);
+            btn.add_css_class("marker-btn");
+            btn.set_tooltip_text(Some(&tip));
             let a = self.rc();
             let tt = *ct;
-            btn.connect_clicked(move |_| {
-                a.state.borrow_mut().editor.remove_cut_near(tt);
-                a.rebuild_markers_bar();
-                a.redraw();
-            });
+            btn.connect_clicked(move |_| a.seek(tt));
             self.markers_box.append(&btn);
         }
         self.update_markers_hints();
@@ -1334,7 +1470,8 @@ impl App {
         let t = self.state.borrow().current;
         let out = std::env::temp_dir().join(format!("movie_cut_preview_{}.png", seq));
         let srt = {
-            let entries = crate::subtitles::shift_for_preview(&subs, t);
+            let mut entries = crate::subtitles::shift_for_preview(&subs, t);
+            crate::subtitles::apply_line_limit(&mut entries, settings.subtitle.max_lines);
             if entries.is_empty() {
                 None
             } else {
@@ -1358,16 +1495,29 @@ impl App {
         dialog.set_title(Some(tr("设置", "Settings")));
         dialog.set_transient_for(Some(&self.window));
         dialog.set_modal(true);
-        dialog.set_default_size(460, 480);
+        dialog.set_default_size(500, 560);
+        let outer = gtk4::Box::new(Orientation::Vertical, 0);
+        dialog.set_child(Some(&outer));
+        let scroller = gtk4::ScrolledWindow::new();
+        scroller.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+        scroller.set_vexpand(true);
+        outer.append(&scroller);
         let box_ = gtk4::Box::new(Orientation::Vertical, 8);
         box_.add_css_class("frame");
-        dialog.set_child(Some(&box_));
+        scroller.set_child(Some(&box_));
 
         let st = self.state.borrow().settings.clone();
+        let fonts = system_fonts(&self.window.pango_context());
+
         let concat = gtk4::DropDown::from_strings(
             &ConcatMode::all().iter().map(|c| tr(c.as_str(), concat_en(*c))).collect::<Vec<_>>());
         concat.set_selected(st.concat_mode as u32);
         row(&box_, tr("拼接方式", "Join mode"), &concat);
+        // 空白拼接颜色紧跟拼接方式，仅在「加入空白」时生效
+        let blank_color = gtk4::ColorDialogButton::new(Some(gtk4::ColorDialog::new()));
+        blank_color.set_rgba(&hex_to_rgba(&st.blank_color));
+        blank_color.set_tooltip_text(Some(tr("仅「加入空白」拼接方式生效", "Only applies to the Insert blank join mode")));
+        row(&box_, tr("空白拼接颜色", "Blank color"), &blank_color);
         let trans = spin(0.1, 3.0, 0.1, 0.1, 1);
         trans.set_value(st.transition_sec.clamp(0.1, 3.0));
         row(&box_, tr("转场时长(秒)", "Transition (s)"), &trans);
@@ -1375,12 +1525,14 @@ impl App {
         blank.set_value(st.blank_sec.clamp(0.0, 3.0));
         row(&box_, tr("空白时长(秒)", "Blank (s)"), &blank);
 
-        let font = gtk4::Entry::new();
-        font.set_text(&st.subtitle.font);
-        row(&box_, tr("字幕字体", "Subtitle font"), &font);
+        let (sub_font, sub_fonts) = font_dropdown(&fonts, &st.subtitle.font);
+        row(&box_, tr("字幕字体", "Subtitle font"), &sub_font);
         let size = spin(8.0, 96.0, 1.0, 1.0, 1);
         size.set_value(st.subtitle.size as f64);
         row(&box_, tr("字幕大小", "Subtitle size"), &size);
+        let sub_color = gtk4::ColorDialogButton::new(Some(gtk4::ColorDialog::new()));
+        sub_color.set_rgba(&ass_to_rgba(&st.subtitle.color));
+        row(&box_, tr("字幕颜色", "Subtitle color"), &sub_color);
         let pos = gtk4::DropDown::from_strings(&[
             tr("下方居中", "Bottom center"), tr("左下方", "Bottom left"), tr("右下方", "Bottom right"),
             tr("上方居中", "Top center"), tr("正中", "Center"), tr("左上方", "Top left"), tr("右上方", "Top right"),
@@ -1392,6 +1544,16 @@ impl App {
         let margin = spin(0.0, 200.0, 2.0, 2.0, 1);
         margin.set_value(st.subtitle.margin_v as f64);
         row(&box_, tr("字幕边距", "Subtitle margin"), &margin);
+        let lines = spin(1.0, 10.0, 1.0, 1.0, 0);
+        lines.set_value(st.subtitle.max_lines.clamp(1, 10) as f64);
+        lines.set_tooltip_text(Some(tr("超出的行不显示，末行加 ...", "Extra lines are hidden with ... appended")));
+        row(&box_, tr("字幕最多行数", "Max subtitle lines"), &lines);
+
+        let (ui_font, ui_fonts) = font_dropdown(&fonts, &st.ui_font);
+        row(&box_, tr("界面字体", "UI font"), &ui_font);
+        let ui_size = spin(8.0, 32.0, 1.0, 1.0, 0);
+        ui_size.set_value(st.ui_font_size.clamp(8, 32) as f64);
+        row(&box_, tr("界面字体大小", "UI font size"), &ui_size);
         let audio = gtk4::DropDown::from_strings(&["96k", "128k", "160k", "192k", "256k"]);
         let rates = ["96k", "128k", "160k", "192k", "256k"];
         audio.set_selected(rates.iter().position(|r| *r == st.audio_bitrate).unwrap_or(2) as u32);
@@ -1399,12 +1561,15 @@ impl App {
 
         let buttons = gtk4::Box::new(Orientation::Horizontal, 8);
         buttons.set_halign(Align::End);
+        buttons.set_margin_start(8);
+        buttons.set_margin_end(8);
+        buttons.set_margin_bottom(8);
         let cancel = gtk4::Button::with_label(tr("取消", "Cancel"));
         let save = gtk4::Button::with_label(tr("保存", "Save"));
         save.add_css_class("btn-primary");
         buttons.append(&cancel);
         buttons.append(&save);
-        box_.append(&buttons);
+        outer.append(&buttons);
 
         let w = dialog.clone();
         cancel.connect_clicked(move |_| w.close());
@@ -1413,14 +1578,20 @@ impl App {
         save.connect_clicked(move |_| {
             let mut s = a.state.borrow_mut().settings.clone();
             s.concat_mode = ConcatMode::from_index(concat.selected());
+            s.blank_color = rgba_to_hex(&blank_color.rgba());
             s.transition_sec = trans.value();
             s.blank_sec = blank.value();
-            s.subtitle.font = font.text().to_string();
+            s.subtitle.font = dropdown_text(&sub_font, &sub_fonts, &st.subtitle.font);
             s.subtitle.size = size.value() as i32;
+            s.subtitle.color = rgba_to_ass(&sub_color.rgba());
             s.subtitle.alignment = alignments[pos.selected() as usize];
             s.subtitle.margin_v = margin.value() as i32;
+            s.subtitle.max_lines = lines.value() as i32;
+            s.ui_font = dropdown_text(&ui_font, &ui_fonts, &st.ui_font);
+            s.ui_font_size = ui_size.value() as i32;
             s.audio_bitrate = rates[audio.selected() as usize].to_string();
             a.state.borrow_mut().settings = s;
+            a.apply_ui_font();
             a.set_status(tr("设置已保存", "Settings saved"));
             a.refresh_preview();
             w.close();
@@ -1610,6 +1781,28 @@ fn screen_size() -> (i32, i32) {
     }
 }
 
+/// 「指针」按钮的视图起点：让指针落在视图中央并钳制在可滚动范围内。
+fn centered_view_start(current: f64, span: f64, duration: f64) -> f64 {
+    clamp(current - span / 2.0, 0.0, (duration - span).max(0.0))
+}
+
+/// 标记栏按钮文本：首尾为「起/终」，内部标记按序编号。纯函数便于单测。
+fn marker_labels(cuts: &[f64], dur: f64) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut n = 0usize;
+    for ct in cuts {
+        if *ct <= 1e-6 {
+            out.push(tr("起", "Start").to_string());
+        } else if dur > 0.0 && (*ct - dur).abs() <= 1e-6 {
+            out.push(tr("终", "End").to_string());
+        } else {
+            n += 1;
+            out.push(n.to_string());
+        }
+    }
+    out
+}
+
 /// 标记栏指示状态：(是否溢出, 可向左滑, 可向右滑)。纯函数便于单测。
 fn marker_hint_states(lower: f64, upper: f64, page_size: f64, value: f64) -> (bool, bool, bool) {
     let max = (upper - page_size).max(lower);
@@ -1738,6 +1931,28 @@ mod step_tests {
         assert!((frame_start(0.4, 25.0) - 0.4).abs() < 1e-9);
         assert!((frame_start(0.399, 25.0) - 0.36).abs() < 1e-9);
         assert!((frame_start(1.03, 30.0) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn marker_labels_show_only_numbers() {
+        assert_eq!(marker_labels(&[0.0, 1.0, 2.0, 5.0, 10.0], 10.0),
+                   vec!["起", "1", "2", "3", "终"]);
+        assert_eq!(marker_labels(&[0.0, 10.0], 10.0), vec!["起", "终"]);
+    }
+
+    #[test]
+    fn playhead_center_view_is_clamped() {
+        assert!((centered_view_start(50.0, 10.0, 100.0) - 45.0).abs() < 1e-9, "指针居中");
+        assert_eq!(centered_view_start(2.0, 10.0, 100.0), 0.0, "靠近开头不越界");
+        assert!((centered_view_start(99.0, 10.0, 100.0) - 90.0).abs() < 1e-9, "靠近末尾不越界");
+    }
+
+    #[test]
+    fn color_conversions_roundtrip() {
+        assert_eq!(rgba_to_hex(&hex_to_rgba("#FF8800")), "#FF8800");
+        assert_eq!(rgba_to_ass(&ass_to_rgba("&H00FFFFFF")), "&H00FFFFFF");
+        assert_eq!(rgba_to_hex(&ass_to_rgba("&H000000FF")), "#FF0000", "ASS 为 BGR 顺序");
+        assert_eq!(rgba_to_hex(&hex_to_rgba("bad")), "#000000");
     }
 }
 

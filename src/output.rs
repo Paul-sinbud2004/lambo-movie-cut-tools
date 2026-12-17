@@ -142,9 +142,11 @@ pub struct OutputRequest {
     pub options: OutputOptions,
 }
 
-/// 字幕重映射到输出时间轴。
+/// 字幕重映射到输出时间轴，并应用最多显示行数限制。
 pub fn remap_subs(req: &OutputRequest) -> Vec<SubEntry> {
-    subtitles::remap_for_output(&req.subs, &req.blocks)
+    let mut out = subtitles::remap_for_output(&req.subs, &req.blocks);
+    subtitles::apply_line_limit(&mut out, req.settings.subtitle.max_lines);
+    out
 }
 
 pub fn output_duration(req: &OutputRequest) -> f64 {
@@ -157,6 +159,16 @@ fn f(v: f64) -> String {
 
 fn escape_filter_path(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "\\\\").replace(':', "\\:").replace('\'', "\\'")
+}
+
+/// 把 #RRGGBB 转成 ffmpeg 滤镜可用的 0xRRGGBB；非法值退回 black。
+fn ffmpeg_color(hex: &str) -> String {
+    let digits = hex.trim().trim_start_matches('#');
+    if digits.len() == 6 && digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        format!("0x{}", digits.to_uppercase())
+    } else {
+        "black".into()
+    }
 }
 
 /// 构建 filter_complex：剪切 + 拼接方式 + 字幕叠加。
@@ -188,7 +200,8 @@ fn build_filter_complex(req: &OutputRequest, srt: Option<&Path>) -> (String, Str
                 v.push_str(&format!(",fade=t=in:st=0:d={},fade=t=out:st={}:d={}", f(d), f(len - d), f(d)));
             }
             ConcatMode::Blank => {
-                v.push_str(&format!(",tpad=stop_mode=add:stop_duration={}", f(blank)));
+                v.push_str(&format!(",tpad=stop_mode=add:stop_duration={}:color={}",
+                    f(blank), ffmpeg_color(&s.blank_color)));
             }
             _ => {}
         }
@@ -530,6 +543,21 @@ mod tests {
             }
             Err(e) => panic!("{} 输出失败: {}", name, e),
         }
+    }
+
+    #[test]
+    fn blank_color_and_line_limit() {
+        let dir = std::env::temp_dir().join("mc_blank_color_test");
+        let mut req = request(dir.join("no_video.mp4"), OutputMode::None, ConcatMode::Blank, "t_filter");
+        req.settings.blank_color = "#FF8800".into();
+        req.settings.subtitle.max_lines = 1;
+        let (filter, _, _) = build_filter_complex(&req, None);
+        assert!(filter.contains("tpad=stop_mode=add:stop_duration=0.500000:color=0xFF8800"),
+            "空白拼接应使用所选颜色: {}", filter);
+        assert_eq!(ffmpeg_color("#000000"), "0x000000");
+        assert_eq!(ffmpeg_color("bad"), "black");
+        req.subs = vec![SubEntry { start: 1.0, end: 2.0, text: "甲\n乙\n丙".into() }];
+        assert_eq!(remap_subs(&req)[0].text, "甲...", "输出字幕应限制行数");
     }
 
     #[test]

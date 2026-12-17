@@ -1,6 +1,6 @@
 [package]
 name = "movie_cut"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2021"
 description = "Minimal GTK4 video cutter: remove segments frame-accurately, burn in or rewrite SRT/VTT subtitles"
 authors = ["sinbud2004 <sinbud2004@gmail.com>"]
@@ -9,7 +9,7 @@ homepage = "https://github.com/Paul-sinbud2004/lambo-movie-cut-tools"
 repository = "https://github.com/Paul-sinbud2004/lambo-movie-cut-tools"
 
 [dependencies]
-gtk4 = { version = "0.9", features = ["v4_8"] }
+gtk4 = { version = "0.9", features = ["v4_10"] }
 cairo-rs = "0.20"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

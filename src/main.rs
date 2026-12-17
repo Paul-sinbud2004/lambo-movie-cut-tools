@@ -1,3 +1,6 @@
+// 仍使用 GTK 4.10 起被标记废弃、但当前仍受支持的文件选择器等 API
+#![allow(deprecated)]
+
 mod ffmpeg;
 mod model;
 mod output;
